@@ -1,0 +1,115 @@
+name: SyRemote Windows Host Release
+
+on:
+  push:
+    tags:
+      - 'v*-syremote*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v2.4.0-syremote.1)'
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  ESBUILD_VERSION: '0.28.2'
+
+jobs:
+  build-and-release:
+    name: Build & Publish Windows x64 Host
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Mbed TLS (Windows x64)
+        uses: actions/cache@v4
+        with:
+          path: tailrtc/.deps/mbedtls-min
+          key: mbedtls-win-x64-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.ps1', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/cng_alt/**') }}
+
+      - name: Install esbuild for AST web minification
+        shell: pwsh
+        run: |
+          npm install -g --ignore-scripts "esbuild@$env:ESBUILD_VERSION"
+          $npmRoot = (npm root -g).Trim()
+          $resolved = $null
+          foreach ($cand in @(
+            (Join-Path $npmRoot 'esbuild\node_modules\@esbuild\win32-x64\esbuild.exe'),
+            (Join-Path $npmRoot '@esbuild\win32-x64\esbuild.exe')
+          )) {
+            if (Test-Path -LiteralPath $cand) {
+              $resolved = $cand
+              break
+            }
+          }
+          if (-not $resolved) { throw "Pinned esbuild binary not found under $npmRoot" }
+          $actual = (& $resolved --version).Trim()
+          if ($actual -ne $env:ESBUILD_VERSION) { throw "Expected esbuild $env:ESBUILD_VERSION, got $actual" }
+          "ESBUILD_PATH=$resolved" >> $env:GITHUB_ENV
+
+      - name: Resolve version and tag
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { "${{ github.event.inputs.tag }}" } else { $env:GITHUB_REF_NAME }
+          if ($tag -match '^[vV]?(\d+\.\d+\.\d+)') {
+            $version = $Matches[1]
+          } else {
+            $version = '2.4.0'
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "cache=$env:RUNNER_TEMP\TailRemoteBuild" >> $env:GITHUB_OUTPUT
+
+      - name: Build Windows x64 binaries and tests
+        id: build
+        shell: pwsh
+        run: |
+          $out = (& ./windows/build.ps1 -Architecture x64 -Version "${{ steps.meta.outputs.version }}" -Cache "${{ steps.meta.outputs.cache }}" -UnitTests -HttpTests | Select-Object -Last 1)
+          if (-not (Test-Path -LiteralPath (Join-Path $out 'TailRemote.exe'))) {
+            throw "TailRemote.exe not found in $out"
+          }
+          "out_dir=$out" >> $env:GITHUB_OUTPUT
+          "build_dir=$(Split-Path -Parent $out)" >> $env:GITHUB_OUTPUT
+
+      - name: Run Windows unit and HTTP contract tests
+        shell: pwsh
+        run: |
+          ctest --test-dir "${{ steps.build.outputs.build_dir }}" -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'Windows unit tests failed' }
+          $httpHost = Join-Path "${{ steps.build.outputs.out_dir }}" 'tailremote-http-test.exe'
+          if (-not (Test-Path -LiteralPath $httpHost)) {
+            throw "tailremote-http-test.exe not found at $httpHost"
+          }
+          python tests/windows/test_http_contract.py --host "$httpHost"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows HTTP contract tests failed' }
+
+      - name: Package Windows x64 release zip
+        shell: pwsh
+        run: |
+          ./windows/release.ps1 -Architecture x64 -Version "${{ steps.meta.outputs.version }}" -Cache "${{ steps.meta.outputs.cache }}" -SkipBuild
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $verZip = "dist/TailRemote-$ver-windows-x64.zip"
+          $stdZip = "dist/TailRemote-windows-x64.zip"
+          Copy-Item -LiteralPath $verZip -Destination $stdZip -Force
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $stdZip).Hash.ToLower()
+          "$hash  TailRemote-windows-x64.zip" | Out-File -FilePath "dist/SHA256SUMS.txt" -Encoding ascii
+          Write-Host "Published asset SHA-256: $hash"
+          if (gh release view "$tag" 2>$null) {
+            gh release upload "$tag" "$stdZip" "$verZip" "dist/SHA256SUMS.txt" --clobber
+          } else {
+            gh release create "$tag" "$stdZip" "$verZip" "dist/SHA256SUMS.txt" `
+              --title "TailRemote $tag (SyRemote Host)" `
+              --notes "SyRemote fork build: upstream auto-updater disabled; supports bundled tailscale CLI/socket, SyRemoteNet service, portable tailscaled, and port 443/7443 Serve." `
+              --latest
+          }

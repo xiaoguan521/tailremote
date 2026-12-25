@@ -146,27 +146,29 @@ bool isLoopbackPeerSystemTailscaled(int clientPort, int serverPort) {
     }
     if (peerPid == 0) return false;
 
-    // Query SCM for the running Tailscale service PID first.
-    DWORD servicePid = 0;
+    // Query SCM for running SyRemoteNet or Tailscale service PIDs first.
+    std::vector<DWORD> servicePids;
     if (SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT)) {
-        if (SC_HANDLE svc = OpenServiceW(scm, L"Tailscale", SERVICE_QUERY_STATUS)) {
-            SERVICE_STATUS_PROCESS ssp{};
-            DWORD needed = 0;
-            if (QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp),
-                                     sizeof(ssp), &needed) &&
-                ssp.dwCurrentState == SERVICE_RUNNING && ssp.dwProcessId != 0) {
-                servicePid = ssp.dwProcessId;
+        for (const wchar_t* svcName : {L"SyRemoteNet", L"Tailscale"}) {
+            if (SC_HANDLE svc = OpenServiceW(scm, svcName, SERVICE_QUERY_STATUS)) {
+                SERVICE_STATUS_PROCESS ssp{};
+                DWORD needed = 0;
+                if (QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp),
+                                         sizeof(ssp), &needed) &&
+                    ssp.dwCurrentState == SERVICE_RUNNING && ssp.dwProcessId != 0) {
+                    servicePids.push_back(ssp.dwProcessId);
+                }
+                CloseServiceHandle(svc);
             }
-            CloseServiceHandle(svc);
         }
         CloseServiceHandle(scm);
     }
-    if (servicePid != 0 && servicePid == peerPid) return true;
+    if (std::find(servicePids.begin(), servicePids.end(), peerPid) != servicePids.end()) return true;
 
     HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, peerPid);
     if (!proc) {
         // Match LocalSystem tailscaled.exe child workers of the SCM service PID.
-        if (GetLastError() != ERROR_ACCESS_DENIED || servicePid == 0) return false;
+        if (GetLastError() != ERROR_ACCESS_DENIED || servicePids.empty()) return false;
         HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if (snap == INVALID_HANDLE_VALUE) return false;
         PROCESSENTRY32W pe{};
@@ -175,7 +177,9 @@ bool isLoopbackPeerSystemTailscaled(int clientPort, int serverPort) {
         if (Process32FirstW(snap, &pe)) {
             do {
                 if (pe.th32ProcessID == peerPid) {
-                    matchedSubproc = (pe.th32ParentProcessID == servicePid &&
+                    const bool parentMatches =
+                        std::find(servicePids.begin(), servicePids.end(), pe.th32ParentProcessID) != servicePids.end();
+                    matchedSubproc = (parentMatches &&
                                       _wcsicmp(pe.szExeFile, L"tailscaled.exe") == 0);
                     break;
                 }
@@ -187,12 +191,29 @@ bool isLoopbackPeerSystemTailscaled(int clientPort, int serverPort) {
     wchar_t imgBuf[MAX_PATH]{};
     DWORD imgLen = ARRAYSIZE(imgBuf);
     bool imageOk = false;
+    std::wstring imgPath;
     if (QueryFullProcessImageNameW(proc, 0, imgBuf, &imgLen)) {
+        imgPath.assign(imgBuf, imgLen);
         auto imgName = fs::filename(std::wstring_view(imgBuf, imgLen));
         imageOk = (_wcsicmp(imgName.c_str(), L"tailscaled.exe") == 0);
     }
+    // Portable SyRemote mode: allow the exact bundled tailscaled.exe launched by SyRemote.
+    bool bundledPortableOk = false;
+    if (imageOk && !imgPath.empty()) {
+        DWORD envNeeded = GetEnvironmentVariableW(L"SYREMOTE_TAILSCALED_EXE", nullptr, 0);
+        if (envNeeded > 1) {
+            std::wstring expected(envNeeded, L'\0');
+            DWORD written = GetEnvironmentVariableW(L"SYREMOTE_TAILSCALED_EXE", expected.data(), envNeeded);
+            if (written > 0 && written < envNeeded) {
+                expected.resize(written);
+                auto normImg = fs::stripTrailingSeparators(fs::normalize(imgPath));
+                auto normExp = fs::stripTrailingSeparators(fs::normalize(expected));
+                bundledPortableOk = (!normExp.empty() && _wcsicmp(normImg.c_str(), normExp.c_str()) == 0);
+            }
+        }
+    }
     bool isSystem = false;
-    if (imageOk) {
+    if (imageOk && !bundledPortableOk) {
         HANDLE tok = nullptr;
         if (OpenProcessToken(proc, TOKEN_QUERY, &tok)) {
             DWORD tokSize = 0;
@@ -208,7 +229,24 @@ bool isLoopbackPeerSystemTailscaled(int clientPort, int serverPort) {
         }
     }
     CloseHandle(proc);
-    return imageOk && isSystem;
+    return imageOk && (isSystem || bundledPortableOk);
+}
+
+bool hostMatchesTailnetAuthority(std::string_view host, std::string_view authority) {
+    if (host.empty() || authority.empty()) return false;
+    if (host == authority) return true;
+    constexpr std::string_view kCompatSuffix = ":7443";
+    if (authority.size() > kCompatSuffix.size() &&
+        authority.substr(authority.size() - kCompatSuffix.size()) == kCompatSuffix) {
+        const std::string_view bare = authority.substr(0, authority.size() - kCompatSuffix.size());
+        if (host == bare) return true;
+        if (host.size() == bare.size() + 4 &&
+            host.substr(0, bare.size()) == bare &&
+            host.substr(bare.size()) == ":443") {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool checkBodyLimit(const Req& r, Res& res) {
@@ -256,7 +294,7 @@ void registerTailnetAuth(http::Server& server, HostState& state) {
                 : isLoopbackPeerSystemTailscaled(r.remote_port, state.port);
             if (proxyOk) {
                 std::lock_guard lock(state.mutex);
-                if (host == state.net.authority && !host.empty()) {
+                if (hostMatchesTailnetAuthority(host, state.net.authority)) {
                     auto ip = peerIP(r);
                     if (!ip.empty()) {
                         if (std::find(state.net.selfIps.begin(), state.net.selfIps.end(), ip) != state.net.selfIps.end()) {

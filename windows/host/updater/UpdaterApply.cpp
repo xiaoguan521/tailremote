@@ -434,6 +434,22 @@ ApplyResult downloadAndApplyUpdate(const UpdateInfo& info,
                                    unsigned long panelPid,
                                    const std::function<void(ApplyStage)>& onStage,
                                    const std::function<void(double)>& onProgress) {
+    (void)info;
+    (void)relaunchPanel;
+    (void)panelPid;
+    (void)onStage;
+    (void)onProgress;
+    ApplyResult res;
+    res.error = "Self-update is disabled in SyRemote host build";
+    return res;
+}
+
+#if 0
+ApplyResult downloadAndApplyUpdate_UpstreamDisabled(const UpdateInfo& info,
+                                   bool relaunchPanel,
+                                   unsigned long panelPid,
+                                   const std::function<void(ApplyStage)>& onStage,
+                                   const std::function<void(double)>& onProgress) {
     ApplyResult res;
     if (info.urls.empty() || !detail::isValidSha256Hex(info.sha256)) {
         res.error = "Invalid update metadata";
@@ -587,6 +603,7 @@ ApplyResult downloadAndApplyUpdate(const UpdateInfo& info,
     res.ok = true;
     return res;
 }
+#endif
 
 int runApplyUpdate(const std::vector<std::wstring>& args) {
     // args: ["--apply-update", sourceDir, targetDir, relaunchPanel, panelPid]

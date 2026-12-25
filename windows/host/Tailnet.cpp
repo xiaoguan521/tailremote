@@ -17,10 +17,20 @@ struct ScHandle {
     ~ScHandle() { if (h) CloseServiceHandle(h); }
 };
 
-std::wstring queryTailscaleServiceBinaryPath() {
+std::wstring getEnvW(const wchar_t* name) {
+    DWORD needed = GetEnvironmentVariableW(name, nullptr, 0);
+    if (needed == 0) return {};
+    std::wstring out(needed, L'\0');
+    DWORD written = GetEnvironmentVariableW(name, out.data(), needed);
+    if (written == 0 || written >= needed) return {};
+    out.resize(written);
+    return out;
+}
+
+std::wstring queryTailscaleServiceBinaryPath(const wchar_t* serviceName) {
     ScHandle scm{OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT)};
     if (!scm.h) return {};
-    ScHandle svc{OpenServiceW(scm.h, L"Tailscale", SERVICE_QUERY_CONFIG)};
+    ScHandle svc{OpenServiceW(scm.h, serviceName, SERVICE_QUERY_CONFIG)};
     if (!svc.h) return {};
     DWORD needed = 0;
     if (QueryServiceConfigW(svc.h, nullptr, 0, &needed) ||
@@ -36,6 +46,15 @@ std::wstring queryTailscaleServiceBinaryPath() {
 }
 
 std::wstring resolveTailscaleExe() {
+    auto envCli = getEnvW(L"SYREMOTE_TAILSCALE_CLI");
+    if (!envCli.empty() && fs::isRegularFile(envCli)) return envCli;
+
+    const bool preferSyRemote = !getEnvW(L"SYREMOTE_TAILSCALE_SOCKET").empty();
+    if (preferSyRemote) {
+        auto syExe = tailscaleCliFromServiceBinaryPath(queryTailscaleServiceBinaryPath(L"SyRemoteNet"));
+        if (!syExe.empty() && fs::isRegularFile(syExe)) return syExe;
+    }
+
     PWSTR programFiles = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, 0, nullptr, &programFiles)) && programFiles) {
         auto exe = fs::join(fs::join(programFiles, L"Tailscale"), L"tailscale.exe");
@@ -44,8 +63,13 @@ std::wstring resolveTailscaleExe() {
     } else if (programFiles) {
         CoTaskMemFree(programFiles);
     }
-    auto exe = tailscaleCliFromServiceBinaryPath(queryTailscaleServiceBinaryPath());
+    auto exe = tailscaleCliFromServiceBinaryPath(queryTailscaleServiceBinaryPath(L"Tailscale"));
     if (!exe.empty() && fs::isRegularFile(exe)) return exe;
+
+    if (!preferSyRemote) {
+        auto syExe = tailscaleCliFromServiceBinaryPath(queryTailscaleServiceBinaryPath(L"SyRemoteNet"));
+        if (!syExe.empty() && fs::isRegularFile(syExe)) return syExe;
+    }
     return {};
 }
 } // namespace
@@ -85,7 +109,11 @@ bool tailscale(std::wstring args, std::string& output, std::string& err, Tailnet
     si.hStdError = discard.h;
     si.hStdOutput = writer.h;
     PROCESS_INFORMATION pi{};
-    auto cmd = L"\"" + exe + L"\" " + args;
+    std::wstring socketArg;
+    if (auto sock = getEnvW(L"SYREMOTE_TAILSCALE_SOCKET"); !sock.empty()) {
+        socketArg = L"--socket=\"" + sock + L"\" ";
+    }
+    auto cmd = L"\"" + exe + L"\" " + socketArg + args;
     if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
         return fail(TailnetErrKind::Fatal, "Install Tailscale for Windows");
     Handle proc{pi.hProcess}, thread{pi.hThread};

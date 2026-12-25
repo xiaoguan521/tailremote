@@ -150,12 +150,24 @@ int main() {
             break;
         }
 
-        // 2. Tailscale-authenticated remote request -> 200
+        // 2. Tailscale-authenticated remote request -> 200 (7443 compat + 443 bare domain)
         auto rTailnet = rawRequest(mainPort, "GET", "/api/peers", "win.ts.net:7443",
                                    {{"X-Forwarded-For", "100.64.0.99"}});
         auto tailnetJson = JsonDoc::parse(rTailnet.body);
         if (rTailnet.status != 200 || !tailnetJson || !tailnetJson.root().isArray() || rTailnet.body != rLocal.body) {
             std::fprintf(stderr, "FAIL: tailnet /api/peers status=%d body=%s\n", rTailnet.status, rTailnet.body.c_str());
+            rc = 1;
+            break;
+        }
+        auto rTailnetBare = rawRequest(mainPort, "GET", "/api/peers", "win.ts.net",
+                                       {{"X-Forwarded-For", "100.64.0.99"}});
+        auto rTailnet443 = rawRequest(mainPort, "GET", "/api/peers", "win.ts.net:443",
+                                      {{"X-Forwarded-For", "100.64.0.99"}});
+        auto rTailnetBadPort = rawRequest(mainPort, "GET", "/api/peers", "win.ts.net:8443",
+                                          {{"X-Forwarded-For", "100.64.0.99"}});
+        if (rTailnetBare.status != 200 || rTailnet443.status != 200 || rTailnetBadPort.status != 403) {
+            std::fprintf(stderr, "FAIL: port 443 checks bare=%d :443=%d :8443=%d\n",
+                         rTailnetBare.status, rTailnet443.status, rTailnetBadPort.status);
             rc = 1;
             break;
         }
