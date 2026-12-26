@@ -1,4 +1,4 @@
-export const I18N_VERSION = '84054103a875';
+export const I18N_VERSION = '2120bf1cb436';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -77,6 +77,13 @@ const EN_DICT = {
   "conn.reverseControl": "{name} is controlling this device. Switching will disconnect its remote desktop sessions with this device.",
   "conn.kept": "Existing connection kept.",
   "toolbar.aria": "Desktop controls",
+  "toolbar.dragTitle": "Drag to move (double-click to reset)",
+  "toolbar.dragAria": "Move toolbar. Drag or use arrow keys; press Home to reset.",
+  "toolbar.movedLeft": "Toolbar moved left",
+  "toolbar.movedRight": "Toolbar moved right",
+  "toolbar.movedUp": "Toolbar moved up",
+  "toolbar.movedDown": "Toolbar moved down",
+  "toolbar.movedReset": "Toolbar reset to top center",
   "toolbar.pin": "Pin toolbar",
   "toolbar.pinTitle": "Pin toolbar (keep visible)",
   "toolbar.unpinTitle": "Unpin toolbar (auto-hide)",

@@ -409,12 +409,16 @@ body.view-mode {
   box-shadow:
     0 8px 32px rgba(0, 0, 0, 0.36),
     inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  touch-action: none;
   transition:
     opacity 0.18s ease,
     transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
 #toolbar > * {
   transition: opacity 0.16s ease 0.09s;
+}
+#toolbar.custom-pos {
+  transform-origin: center center;
 }
 #toolbar.collapsed {
   opacity: 0;
@@ -424,9 +428,20 @@ body.view-mode {
     opacity 0.18s ease 0.1s,
     transform 0.28s cubic-bezier(0.32, 0, 0.2, 1);
 }
+#toolbar.custom-pos.collapsed {
+  transform: translateX(-50%) scaleX(0.16) scaleY(0.18);
+}
 #toolbar.collapsed > * {
   opacity: 0;
   transition: opacity 0.09s ease;
+}
+#toolbar.dragging {
+  transition: none !important;
+  transform: translate3d(calc(-50% + var(--drag-x, 0px)), var(--drag-y, 0px), 0) scaleX(1) scaleY(1);
+  cursor: grabbing;
+}
+#toolbar.dragging button {
+  cursor: grabbing;
 }
 #toolbar button {
   display: inline-flex;
@@ -494,6 +509,30 @@ body.view-mode {
 #sound[aria-pressed='true'] .icon-on,
 #full[data-fullscreen='true'] .icon-exit {
   display: block;
+}
+#toolbar #toolbarDragHandle {
+  width: 24px;
+  padding: 0;
+  justify-content: center;
+  color: rgba(244, 244, 245, 0.52);
+  cursor: grab;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+#toolbar #toolbarDragHandle:hover,
+#toolbar #toolbarDragHandle:focus-visible {
+  color: rgba(244, 244, 245, 0.94);
+}
+#toolbar #toolbarDragHandle.dragging,
+#toolbar #toolbarDragHandle:active {
+  cursor: grabbing;
+  transform: none;
+}
+#toolbar #toolbarDragHandle .icon {
+  width: 12px;
+  height: 15px;
+  opacity: 1;
 }
 #toolbar #pinBarButton,
 #toolbar #updateButton {
@@ -1421,12 +1460,18 @@ body.view-mode {
   opacity: 0;
   pointer-events: none;
   cursor: pointer;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
   transition:
     opacity 0.16s ease,
     transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
     background-color 0.2s ease,
     border-color 0.2s ease,
     box-shadow 0.2s ease;
+}
+#revealBar.custom-pos {
+  transform-origin: center center;
 }
 #revealBar::after {
   content: '';
@@ -1514,6 +1559,23 @@ body.view-mode {
 #revealBar.visible:active {
   transform: translateX(-50%) translateY(1px) scale(1.04);
 }
+#revealBar.dragging {
+  transition: none !important;
+  opacity: 0.92;
+  transform: translate3d(calc(-50% + var(--drag-x, 0px)), var(--drag-y, 0px), 0) scale(1.06);
+  cursor: grabbing;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 #softKeyboard {
   position: fixed;
   left: 0;
@@ -1554,10 +1616,31 @@ dialog {
 dialog[open] {
   animation: popoverIn 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
+dialog.custom-pos {
+  transform: none;
+}
+dialog.custom-pos[open] {
+  animation: popoverInAnchored 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+dialog.custom-pos.placed-above[open] {
+  animation: popoverInAbove 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
 @keyframes popoverIn {
   from {
     opacity: 0;
     transform: translateX(-50%) translateY(-6px) scale(0.98);
+  }
+}
+@keyframes popoverInAnchored {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+}
+@keyframes popoverInAbove {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
   }
 }
 @keyframes fadeIn {
@@ -1887,6 +1970,7 @@ body:not(.touch-mode) .touch-only {
     display: none;
   }
   #toolbar .disp-item { padding: 0 10px; }
+  #toolbar #toolbarDragHandle { width: 32px; min-width: 32px; padding: 0; }
   #toolbar .disp-more, #toolbar #pinBarButton, #toolbar #updateButton { width: 40px; min-width: 40px; padding: 0; }
   #revealBar {
     top: max(8px, env(safe-area-inset-top));

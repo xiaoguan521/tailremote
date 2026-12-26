@@ -148,6 +148,95 @@ def main() -> int:
             if not ui_ok or not ui_ok.get("pinToggled") or not ui_ok.get("toolbarVisible"):
                 raise RuntimeError(f"UI interaction check failed: {ui_ok!r}")
 
+            # Exercise toolbar dragging via handle + button drag click-suppression + keyboard reset
+            drag_start = cdp.evaluate(
+                """(() => {
+                  const tb = document.getElementById('toolbar');
+                  const h = document.getElementById('toolbarDragHandle');
+                  const pin = document.getElementById('pinBarButton');
+                  const hr = h.getBoundingClientRect();
+                  const pr = pin.getBoundingClientRect();
+                  const tr = tb.getBoundingClientRect();
+                  return {
+                    handleVisible: Boolean(h && !h.hidden && hr.width > 0),
+                    hx: hr.left + hr.width / 2,
+                    hy: hr.top + hr.height / 2,
+                    px: pr.left + pr.width / 2,
+                    py: pr.top + pr.height / 2,
+                    top: tr.top,
+                    left: tr.left,
+                    pinPressed: pin.getAttribute('aria-pressed'),
+                  };
+                })()""",
+                session_id,
+            )
+            if not drag_start or not drag_start.get("handleVisible"):
+                raise RuntimeError(f"Toolbar drag handle missing or hidden: {drag_start!r}")
+
+            hx, hy = drag_start["hx"], drag_start["hy"]
+            cdp.call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": hx, "y": hy, "button": "left", "clickCount": 1}, session_id=session_id)
+            cdp.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": hx + 140, "y": hy + 180, "buttons": 1}, session_id=session_id)
+            cdp.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": hx + 140, "y": hy + 180, "button": "left", "clickCount": 1}, session_id=session_id)
+
+            after_handle_drag = cdp.evaluate(
+                """(() => {
+                  const tb = document.getElementById('toolbar');
+                  const pin = document.getElementById('pinBarButton');
+                  const tr = tb.getBoundingClientRect();
+                  const pr = pin.getBoundingClientRect();
+                  return {
+                    customPos: tb.classList.contains('custom-pos'),
+                    left: tr.left,
+                    top: tr.top,
+                    saved: Boolean(localStorage.getItem('tailremote.toolbarPos')),
+                    px: pr.left + pr.width / 2,
+                    py: pr.top + pr.height / 2,
+                    pinPressed: pin.getAttribute('aria-pressed'),
+                  };
+                })()""",
+                session_id,
+            )
+            if (
+                not after_handle_drag["customPos"]
+                or not after_handle_drag["saved"]
+                or after_handle_drag["left"] - drag_start["left"] < 80
+                or after_handle_drag["top"] - drag_start["top"] < 120
+            ):
+                raise RuntimeError(f"Toolbar handle drag failed: before={drag_start!r} after={after_handle_drag!r}")
+
+            # Dragging starting on a toolbar button moves toolbar without triggering button click
+            px, py = after_handle_drag["px"], after_handle_drag["py"]
+            cdp.call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": px, "y": py, "button": "left", "clickCount": 1}, session_id=session_id)
+            cdp.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": px - 60, "y": py + 40, "buttons": 1}, session_id=session_id)
+            cdp.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": px - 60, "y": py + 40, "button": "left", "clickCount": 1}, session_id=session_id)
+
+            after_btn_drag = cdp.evaluate(
+                """(() => {
+                  const tb = document.getElementById('toolbar');
+                  const pin = document.getElementById('pinBarButton');
+                  const h = document.getElementById('toolbarDragHandle');
+                  const tr = tb.getBoundingClientRect();
+                  const pinUnchanged = pin.getAttribute('aria-pressed') === """ + repr(after_handle_drag["pinPressed"]) + """;
+                  h.focus();
+                  h.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+                  return {
+                    movedLeft: tr.left,
+                    movedTop: tr.top,
+                    pinUnchanged,
+                    resetCustomPos: tb.classList.contains('custom-pos'),
+                    resetSaved: localStorage.getItem('tailremote.toolbarPos'),
+                  };
+                })()""",
+                session_id,
+            )
+            if (
+                not after_btn_drag["pinUnchanged"]
+                or after_handle_drag["left"] - after_btn_drag["movedLeft"] < 30
+                or after_btn_drag["resetCustomPos"]
+                or after_btn_drag["resetSaved"] is not None
+            ):
+                raise RuntimeError(f"Toolbar button-drag / reset check failed: {after_btn_drag!r}")
+
             # Focus stage and exercise keyboard + IME Process/229 key + pointer + wheel handlers
             cdp.evaluate("document.getElementById('stage').focus()", session_id)
             cdp.call("Input.dispatchKeyEvent", {"type": "keyDown", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65}, session_id=session_id)

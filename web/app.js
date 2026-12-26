@@ -10,6 +10,7 @@ import { installMobileUI } from './mobile-ui.js';
 import { installPanels } from './panels.js';
 import { $, initOverlay } from './overlay.js';
 import { initSession } from './session.js';
+import { installToolbarDrag } from './toolbar-drag.js';
 
 function measureViewerHz() {
   return new Promise((resolve) => {
@@ -67,7 +68,7 @@ function startViewer() {
   const stage = $('stage');
   const toolbar = $('toolbar');
   const panel = $('panel');
-  let host, display, prefs, input, panels, transfer, displaySwitcher, session, overlay;
+  let host, display, prefs, input, panels, transfer, displaySwitcher, session, overlay, toolbarDrag;
   let hideTimer;
   let viewerHz = 60;
   let viewerHzPending = true;
@@ -286,17 +287,17 @@ function startViewer() {
   }
   function collapse() {
     clearTimeout(hideTimer);
-    if (!hasPlayedFirstFrame || toolbarPinned || panel.open || !$('connection').hidden) return;
+    if (!hasPlayedFirstFrame || toolbarPinned || panel.open || !$('connection').hidden || toolbarDrag?.isDragging()) return;
     toolbar.classList.add('collapsed');
     $('revealBar').classList.add('visible');
   }
   function scheduleHide(delay = 2400) {
     clearTimeout(hideTimer);
-    if (!hasPlayedFirstFrame || toolbarPinned || panel.open || !$('connection').hidden) return;
+    if (!hasPlayedFirstFrame || toolbarPinned || panel.open || !$('connection').hidden || toolbarDrag?.isDragging()) return;
     const baseMs = typeof delay === 'number' ? delay : 2400;
     const waitMs = Math.max(baseMs, initialHideUntil - performance.now());
     hideTimer = setTimeout(() => {
-      if (toolbarPinned || toolbar.matches(':focus-within') || panel.open) return;
+      if (toolbarPinned || toolbar.matches(':focus-within') || panel.open || toolbarDrag?.isDragging()) return;
       collapse();
     }, waitMs);
   }
@@ -567,7 +568,9 @@ function startViewer() {
     }
   };
   toolbar.onpointerenter = () => clearTimeout(hideTimer);
-  toolbar.onpointerleave = () => scheduleHide();
+  toolbar.onpointerleave = () => {
+    if (!toolbarDrag?.isDragging()) scheduleHide();
+  };
   toolbar.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !panel.open) {
       e.preventDefault();
@@ -635,8 +638,21 @@ function startViewer() {
     getLatestRtcStats: overlay.getLatestRtcStats,
     scheduleHide,
     clearHideTimer: () => clearTimeout(hideTimer),
+    onPanelOpen: () => toolbarDrag?.positionPanel(),
     onHostUpdate: overlay.receiveHostUpdate,
     showToast: (msg, ms) => transfer.showToast(msg, ms),
+    restoreStageFocus,
+  });
+  toolbarDrag = installToolbarDrag({
+    toolbar,
+    handle: $('toolbarDragHandle'),
+    revealBar: $('revealBar'),
+    panel,
+    liveRegion: $('toolbarLiveRegion'),
+    onDragStart: () => clearTimeout(hideTimer),
+    onDragEnd: () => {
+      if (!toolbar.matches(':hover')) scheduleHide();
+    },
     restoreStageFocus,
   });
   displaySwitcher = installDisplaySwitcher({

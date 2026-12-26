@@ -52,7 +52,7 @@ export function createZoom(stage, video) {
     let slack = 56;
     if (toolbarEl && !toolbarEl.hidden && !toolbarEl.classList.contains('collapsed')) {
       const r = toolbarEl.getBoundingClientRect();
-      if (r.height > 0) {
+      if (r.height > 0 && r.top < viewport.top + maxSlack) {
         slack = Math.max(56, Math.min(maxSlack, r.bottom - viewport.top + 12));
       }
     }

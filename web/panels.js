@@ -58,6 +58,7 @@ export function installPanels({
   getLatestRtcStats,
   scheduleHide,
   clearHideTimer,
+  onPanelOpen,
   onHostUpdate,
   showToast,
   restoreStageFocus,
@@ -157,6 +158,8 @@ export function installPanels({
     activeTrigger = trigger || null;
     if (activeTrigger) activeTrigger.setAttribute('aria-expanded', 'true');
     if (!panel.open) panel.show();
+    onPanelOpen?.();
+    queueMicrotask(() => onPanelOpen?.());
     clearHideTimer();
     return true;
   }
