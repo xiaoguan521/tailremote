@@ -1,4 +1,4 @@
-name: SyRemote Windows Host Release
+name: SyRemote Release (Windows & macOS)
 
 on:
   push:
@@ -7,18 +7,46 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v2.5.0-syremote.1)'
+        description: 'Release tag (e.g. v2.5.0-syremote.2)'
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   ESBUILD_VERSION: '0.28.2'
 
 jobs:
-  build-and-release:
-    name: Build & Publish Windows x64 Host
+  meta:
+    name: Resolve Release Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Resolve version and tag
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG="${INPUT_TAG}"
+          fi
+          if [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-syremote\.[0-9]+$ ]]; then
+            VERSION="${BASH_REMATCH[1]}"
+          else
+            echo "::error::Expected a SyRemote release tag such as v2.5.0-syremote.2, got '$TAG'"
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    name: Build Windows x64 Host
+    needs: meta
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -50,32 +78,18 @@ jobs:
           if ($actual -ne $env:ESBUILD_VERSION) { throw "Expected esbuild $env:ESBUILD_VERSION, got $actual" }
           "ESBUILD_PATH=$resolved" >> $env:GITHUB_ENV
 
-      - name: Resolve version and tag
-        id: meta
-        shell: pwsh
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-        run: |
-          $tag = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $env:INPUT_TAG } else { $env:GITHUB_REF_NAME }
-          if ($tag -match '^v(\d+\.\d+\.\d+)-syremote\.\d+$') {
-            $version = $Matches[1]
-          } else {
-            throw "Expected a SyRemote release tag such as v2.5.0-syremote.1, got '$tag'"
-          }
-          "tag=$tag" >> $env:GITHUB_OUTPUT
-          "version=$version" >> $env:GITHUB_OUTPUT
-          "cache=$env:RUNNER_TEMP\TailRemoteBuild" >> $env:GITHUB_OUTPUT
-
       - name: Build Windows x64 binaries and tests
         id: build
         shell: pwsh
         run: |
-          $out = (& ./windows/build.ps1 -Architecture x64 -Version "${{ steps.meta.outputs.version }}" -Cache "${{ steps.meta.outputs.cache }}" -UnitTests -HttpTests | Select-Object -Last 1)
+          $cache = "$env:RUNNER_TEMP\TailRemoteBuild"
+          $out = (& ./windows/build.ps1 -Architecture x64 -Version "${{ needs.meta.outputs.version }}" -Cache "$cache" -UnitTests -HttpTests | Select-Object -Last 1)
           if (-not (Test-Path -LiteralPath (Join-Path $out 'TailRemote.exe'))) {
             throw "TailRemote.exe not found in $out"
           }
           "out_dir=$out" >> $env:GITHUB_OUTPUT
           "build_dir=$(Split-Path -Parent $out)" >> $env:GITHUB_OUTPUT
+          "cache=$cache" >> $env:GITHUB_OUTPUT
 
       - name: Run Windows unit and HTTP contract tests
         shell: pwsh
@@ -94,28 +108,273 @@ jobs:
       - name: Package Windows x64 release zip
         shell: pwsh
         run: |
-          ./windows/release.ps1 -Architecture x64 -Version "${{ steps.meta.outputs.version }}" -Cache "${{ steps.meta.outputs.cache }}" -SkipBuild
-          python windows/tests/verify_packaged_release.py "dist/TailRemote-${{ steps.meta.outputs.version }}-windows-x64-setup.exe" "dist/TailRemote-${{ steps.meta.outputs.version }}-windows-x64.zip"
+          $ver = "${{ needs.meta.outputs.version }}"
+          ./windows/release.ps1 -Architecture x64 -Version "$ver" -Cache "${{ steps.build.outputs.cache }}" -SkipBuild
+          python windows/tests/verify_packaged_release.py "dist/TailRemote-$ver-windows-x64-setup.exe" "dist/TailRemote-$ver-windows-x64.zip"
           if ($LASTEXITCODE -ne 0) { throw 'Windows packaged release verification failed' }
+          Copy-Item -LiteralPath "dist/TailRemote-$ver-windows-x64.zip" -Destination "dist/TailRemote-windows-x64.zip" -Force
 
-      - name: Publish GitHub Release
-        shell: pwsh
+      - name: Upload Windows x64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          if-no-files-found: error
+          path: |
+            dist/TailRemote-windows-x64.zip
+            dist/TailRemote-${{ needs.meta.outputs.version }}-windows-x64.zip
+
+  build-macos:
+    name: Build macOS arm64 Host
+    needs: meta
+    runs-on: macos-15
+    outputs:
+      signed: ${{ steps.signcheck.outputs.signed }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select newest stable Xcode
+        id: xcode
+        run: |
+          BEST=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -viE 'beta|rc' | sort -V | tail -n 1 || true)
+          if [[ -n "$BEST" && -d "$BEST/Contents/Developer" ]]; then
+            sudo xcode-select -s "$BEST/Contents/Developer"
+          fi
+          xcodebuild -version
+          swiftc --version
+          VER=$(xcodebuild -version | tr '\n' '-' | tr -cs 'A-Za-z0-9._-' '_')
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Set macOS bundle version
+        run: |
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${{ needs.meta.outputs.version }}" macos/Packaging/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ needs.meta.outputs.version }}" macos/Packaging/Info.plist
+
+      - name: Check Apple signing & notarization secrets
+        id: signcheck
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          if [[ -n "$MACOS_CERT_P12" && -n "$MACOS_CERT_PASSWORD" && -n "$APPLE_ID" && -n "$APPLE_TEAM_ID" && -n "$APPLE_APP_PASSWORD" ]]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Apple signing/notarization secrets not configured; building ad-hoc signed macOS artifacts."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Import Apple Developer ID certificate
+        if: steps.signcheck.outputs.signed == 'true'
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.MACOS_KEYCHAIN_PASSWORD || 'tailremote-ci-temp' }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+          CERT_PATH="$RUNNER_TEMP/cert.p12"
+          echo -n "$MACOS_CERT_P12" | base64 --decode -o "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security default-keychain -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          rm -f "$CERT_PATH"
+
+      - name: Store Apple notarytool profile
+        if: steps.signcheck.outputs.signed == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          xcrun notarytool store-credentials tailremote-ci \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORD"
+          echo "NOTARY_PROFILE=tailremote-ci" >> "$GITHUB_ENV"
+
+      - name: Cache Mbed TLS (macOS arm64)
+        uses: actions/cache@v4
+        with:
+          path: tailrtc/.deps/mbedtls-min
+          key: mbedtls-macos-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.sh', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/apple_alt/**') }}
+
+      - name: Install xz, zopfli, and pinned esbuild
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          brew install xz
+          python3 -m venv "$RUNNER_TEMP/packaging-python"
+          "$RUNNER_TEMP/packaging-python/bin/pip" install zopfli==0.2.3.post1
+          echo "$RUNNER_TEMP/packaging-python/bin" >> "$GITHUB_PATH"
+          ESBUILD_DIR="$RUNNER_TEMP/esbuild"
+          npm install --prefix "$ESBUILD_DIR" --no-save --ignore-scripts "esbuild@${ESBUILD_VERSION}" terser@5.44.1
+          ESBUILD_BIN="$ESBUILD_DIR/node_modules/@esbuild/darwin-arm64/bin/esbuild"
+          if [[ ! -x "$ESBUILD_BIN" ]]; then
+            ESBUILD_BIN="$ESBUILD_DIR/node_modules/.bin/esbuild"
+          fi
+          [[ -x "$ESBUILD_BIN" ]] || { echo "::error::Pinned esbuild binary not found in $ESBUILD_DIR"; exit 1; }
+          ACTUAL_VER="$("$ESBUILD_BIN" --version)"
+          [[ "$ACTUAL_VER" == "$ESBUILD_VERSION" ]] || { echo "::error::Expected esbuild ${ESBUILD_VERSION}, got ${ACTUAL_VER}"; exit 1; }
+          echo "ESBUILD_PATH=$ESBUILD_BIN" >> "$GITHUB_ENV"
+          echo "TERSER_PATH=$ESBUILD_DIR/node_modules/.bin/terser" >> "$GITHUB_ENV"
+
+      - name: Build and package macOS app (Developer ID signed & notarized)
+        if: steps.signcheck.outputs.signed == 'true'
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: ./macos/release.sh
+
+      - name: Build and package macOS app (ad-hoc signed)
+        if: steps.signcheck.outputs.signed != 'true'
+        run: |
+          set -euo pipefail
+          ./tailrtc/scripts/build_mbedtls_min.sh
+          TAILREMOTE_UI_TEST=0 SIGN_IDENTITY=- ./macos/build.sh --release
+
+          version="${{ needs.meta.outputs.version }}"
+          arch=$(uname -m)
+          app="$PWD/macos/.build/TailRemote.app"
+          dist="$PWD/macos/dist"
+          base="TailRemote-${version}-${arch}"
+          dmg_path="$dist/${base}.dmg"
+          zip_path="$dist/${base}.zip"
+          tar_xz_path="$dist/${base}.tar.xz"
+          staging="$dist/.dmg-staging"
+
+          codesign --verify --deep --strict "$app"
+
+          mkdir -p "$dist"
+          rm -rf "$staging" "$dmg_path" "$zip_path" "$tar_xz_path"
+          mkdir -p "$staging"
+          cp -R "$app" "$staging/TailRemote.app"
+          ln -s /Applications "$staging/Applications"
+
+          hdiutil create -volname "TailRemote" -srcfolder "$staging" -fs HFS+ -fsargs "-c c=64,a=16,e=16" -layout NONE -ov -format ULMO "$dmg_path" >/dev/null
+          rm -rf "$staging"
+          if [[ "$arch" == "arm64" ]]; then
+            python3 macos/repack-dmg.py "$dmg_path" "$app/Contents/MacOS/TailRemote"
+          fi
+          hdiutil verify "$dmg_path"
+
+          ditto -c -k --norsrc --noextattr --keepParent "$app" "$zip_path"
+          python3 macos/repack-zip.py "$zip_path"
+          unzip -t "$zip_path" >/dev/null
+
+          if command -v xz >/dev/null 2>&1; then
+            COPYFILE_DISABLE=1 tar -C "$(dirname "$app")" -cf - "$(basename "$app")" \
+              | xz --arm64 --lzma2=preset=9e,lc=2,lp=2 > "$tar_xz_path"
+          fi
+          ls -lh "$dist"
+
+      - name: macOS Release smoke gate
+        run: |
+          set -euo pipefail
+          BIN="macos/.build/TailRemote.app/Contents/MacOS/TailRemote"
+          LOG="${RUNNER_TEMP:-/tmp}/tailremote-smoke.log"
+          OBJC_META=$(otool -ov "$BIN")
+          for sym in HubWindow MainWindowController; do
+            if ! grep -q "$sym" <<<"$OBJC_META"; then
+              echo "::error::Missing ObjC metadata for ${sym} in ${BIN}."
+              exit 1
+            fi
+          done
+          "$BIN" --headless >"$LOG" 2>&1 &
+          PID=$!
+          trap 'kill -TERM "$PID" 2>/dev/null || true' EXIT
+          sleep 3
+          if ! kill -0 "$PID" 2>/dev/null; then
+            STATUS=0
+            wait "$PID" || STATUS=$?
+            cat "$LOG" || true
+            echo "::error::TailRemote exited prematurely during launch smoke test (status ${STATUS})."
+            exit 1
+          fi
+          kill -TERM "$PID"
+          wait "$PID" 2>/dev/null || true
+          trap - EXIT
+          echo "macOS Release smoke gate passed (ObjC metadata + headless launch)."
+
+      - name: Stage macOS release aliases
+        run: |
+          ver="${{ needs.meta.outputs.version }}"
+          cp -f "macos/dist/TailRemote-${ver}-arm64.dmg" "macos/dist/TailRemote-macos-arm64.dmg"
+          cp -f "macos/dist/TailRemote-${ver}-arm64.zip" "macos/dist/TailRemote-macos-arm64.zip"
+
+      - name: Upload macOS arm64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          if-no-files-found: error
+          path: |
+            macos/dist/TailRemote-macos-arm64.dmg
+            macos/dist/TailRemote-macos-arm64.zip
+            macos/dist/TailRemote-${{ needs.meta.outputs.version }}-arm64.dmg
+            macos/dist/TailRemote-${{ needs.meta.outputs.version }}-arm64.zip
+            macos/dist/TailRemote-${{ needs.meta.outputs.version }}-arm64.tar.xz
+
+  publish:
+    name: Publish GitHub Release
+    needs: [meta, build-windows, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS and publish release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VER: ${{ needs.meta.outputs.version }}
+          MACOS_SIGNED: ${{ needs.build-macos.outputs.signed }}
         run: |
-          $ver = "${{ steps.meta.outputs.version }}"
-          $tag = "${{ steps.meta.outputs.tag }}"
-          $verZip = "dist/TailRemote-$ver-windows-x64.zip"
-          $stdZip = "dist/TailRemote-windows-x64.zip"
-          Copy-Item -LiteralPath $verZip -Destination $stdZip -Force
-          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $stdZip).Hash.ToLower()
-          "$hash  TailRemote-windows-x64.zip" | Out-File -FilePath "dist/SHA256SUMS.txt" -Encoding ascii
-          Write-Host "Published asset SHA-256: $hash"
-          if (gh release view "$tag" 2>$null) {
-            gh release upload "$tag" "$stdZip" "$verZip" "dist/SHA256SUMS.txt" --clobber
-          } else {
-            gh release create "$tag" "$stdZip" "$verZip" "dist/SHA256SUMS.txt" `
-              --title "TailRemote $tag (SyRemote Host)" `
-              --notes "基于 TailRemote $ver 的 SyRemote 主机构建。保留内置 Tailscale CLI/socket、SyRemoteNet 服务、便携 tailscaled 和 443/7443 Serve 兼容；关闭官方自动更新。Windows 单元、HTTP 合约和 ZIP/安装包一致性验证通过。" `
+          set -euo pipefail
+          cd dist
+          ASSETS=(
+            "TailRemote-windows-x64.zip"
+            "TailRemote-${VER}-windows-x64.zip"
+            "TailRemote-macos-arm64.dmg"
+            "TailRemote-macos-arm64.zip"
+            "TailRemote-${VER}-arm64.dmg"
+            "TailRemote-${VER}-arm64.zip"
+            "TailRemote-${VER}-arm64.tar.xz"
+          )
+          : > SHA256SUMS.txt
+          for f in "${ASSETS[@]}"; do
+            if [[ -f "$f" ]]; then
+              sha256sum "$f" >> SHA256SUMS.txt
+            fi
+          done
+          cat SHA256SUMS.txt
+
+          if [[ "$MACOS_SIGNED" == "true" ]]; then
+            MACOS_NOTE="macOS arm64 已完成 Developer ID 签名与公证。"
+          else
+            MACOS_NOTE="macOS arm64 为 ad-hoc 自签名构建（首次打开如遇系统提示，请右键打开或执行 \`xattr -cr /Applications/TailRemote.app\`）。"
+          fi
+
+          NOTES="基于 TailRemote ${VER} 的 SyRemote 主机构建（包含 Windows x64 与 macOS arm64）。Windows 端保留内置 Tailscale CLI/socket、SyRemoteNet 服务、便携 tailscaled 和 443/7443 Serve 兼容并关闭官方自动更新；${MACOS_NOTE}"
+
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" SHA256SUMS.txt --repo "$GH_REPO" --clobber
+            gh release edit "$TAG" --repo "$GH_REPO" --notes "$NOTES"
+          else
+            gh release create "$TAG" "${ASSETS[@]}" SHA256SUMS.txt \
+              --repo "$GH_REPO" \
+              --title "TailRemote $TAG (SyRemote Host)" \
+              --notes "$NOTES" \
               --latest
-          }
+          fi
