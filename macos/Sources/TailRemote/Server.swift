@@ -328,7 +328,7 @@ actor HostHTTPServer {
         let local = host == localAuthority && headers["x-forwarded-for"] == nil && localSecretOk
         let origin = (local ? "http://" : "https://") + host
         let isVerifiedRemote = !local
-            && origin == remoteOrigin
+            && matchesRemoteOrigin(origin)
             && headers["x-forwarded-for"] != nil
             && boundPort.map { tailscaleProxyVerifier(request.clientIP, request.clientPort, $0) } == true
         guard local || isVerifiedRemote else {
@@ -349,6 +349,23 @@ actor HostHTTPServer {
         let clientIP = headers["x-forwarded-for"]?.split(separator: ",").last?
             .trimmingCharacters(in: .whitespaces)
         return await response(to: request, local: local, direct: false, origin: origin, clientIP: clientIP, hostHeader: host)
+    }
+
+    private func matchesRemoteOrigin(_ actual: String) -> Bool {
+        guard let expected = remoteOrigin else { return false }
+        let actualLower = actual.lowercased()
+        let expectedLower = expected.lowercased()
+        if actualLower == expectedLower {
+            return true
+        }
+        let suffix7443 = ":\(TSAccess.remotePort)"
+        if expectedLower.hasSuffix(suffix7443) {
+            let bare = String(expectedLower.dropLast(suffix7443.count))
+            if actualLower == bare || actualLower == "\(bare):443" {
+                return true
+            }
+        }
+        return false
     }
 
     func originMatches(_ actual: String?, expected: String) -> Bool {

@@ -72,6 +72,7 @@ final class AppUpdater {
 
     @discardableResult
     func installAvailableForRemote() -> Bool {
+        if Self.isManagedBySyRemote { return false }
         switch state {
         case .downloading, .verifying, .installing: return true
         case .available: prepareAvailableUpdate(install: true)
@@ -110,7 +111,20 @@ final class AppUpdater {
         return nil
     }
 
+    private static var isManagedBySyRemote: Bool {
+        let env = ProcessInfo.processInfo.environment
+        if env["SYREMOTE_DISABLE_UPDATER"] == "1" {
+            return true
+        }
+        if let sock = env["SYREMOTE_TAILSCALE_SOCKET"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !sock.isEmpty {
+            return true
+        }
+        return false
+    }
+
     func startAutomaticChecks() {
+        if Self.isManagedBySyRemote { return }
         guard periodicTimer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + .seconds(6), repeating: .seconds(24 * 60 * 60), leeway: .seconds(60))
@@ -122,6 +136,7 @@ final class AppUpdater {
     }
 
     func checkIfStale(minInterval: TimeInterval = 5 * 60) {
+        if Self.isManagedBySyRemote { return }
         guard now().timeIntervalSince(lastCheckedAt) >= minInterval else { return }
         checkForUpdates(manual: false)
     }
@@ -131,6 +146,11 @@ final class AppUpdater {
         showAlerts: Bool = true,
         completion: (@MainActor (String?) -> Void)? = nil
     ) {
+        if Self.isManagedBySyRemote {
+            state = .idle
+            completion?(nil)
+            return
+        }
         if manifestCheckInFlight {
             pendingManualAlert = pendingManualAlert || (manual && showAlerts)
             if let completion { checkWaiters.append(completion) }

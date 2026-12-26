@@ -272,7 +272,30 @@ struct TSAccess: Sendable {
         return true
     }
 
+    static func syremoteCLIPath() -> String? {
+        guard let raw = ProcessInfo.processInfo.environment["SYREMOTE_TAILSCALE_CLI"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        return raw
+    }
+
+    static func syremoteSocketPath() -> String? {
+        guard let raw = ProcessInfo.processInfo.environment["SYREMOTE_TAILSCALE_SOCKET"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        return raw
+    }
+
     static func isInstalled(candidates: [String] = defaultCandidatePaths) -> Bool {
+        if candidates == defaultCandidatePaths,
+           let envCLI = syremoteCLIPath(),
+           FileManager.default.isExecutableFile(atPath: envCLI) {
+            return true
+        }
         for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
             if isTrustedExecutable(at: path) {
                 return true
@@ -282,6 +305,12 @@ struct TSAccess: Sendable {
     }
 
     static func resolveExecutable(candidates: [String] = defaultCandidatePaths) throws -> String {
+        if candidates == defaultCandidatePaths,
+           let envCLI = syremoteCLIPath(),
+           FileManager.default.isExecutableFile(atPath: envCLI) {
+            _ = try run(envCLI, ["--version"])
+            return envCLI
+        }
         var foundExecutable = false
         for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
             guard isTrustedExecutable(at: path) else { continue }
@@ -299,6 +328,11 @@ struct TSAccess: Sendable {
     }
 
     static func cachedExecutable(candidates: [String] = defaultCandidatePaths) throws -> String {
+        if candidates == defaultCandidatePaths,
+           let envCLI = syremoteCLIPath(),
+           FileManager.default.isExecutableFile(atPath: envCLI) {
+            return envCLI
+        }
         if let cached = executableCache.withLock({ $0 }),
            candidates.contains(cached),
            FileManager.default.isExecutableFile(atPath: cached),
@@ -556,7 +590,13 @@ struct TSAccess: Sendable {
     ) throws -> Data {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: executable)
-        task.arguments = arguments
+        var effectiveArgs = arguments
+        if let socket = syremoteSocketPath(),
+           effectiveArgs.first != "--version",
+           !effectiveArgs.contains(where: { $0.hasPrefix("--socket=") || $0 == "--socket" }) {
+            effectiveArgs.insert("--socket=\(socket)", at: 0)
+        }
+        task.arguments = effectiveArgs
         // Tailscale.app uses TERM to select its CLI when invoked by a GUI app.
         var environment = ProcessInfo.processInfo.environment
         environment["TERM"] = "dumb"

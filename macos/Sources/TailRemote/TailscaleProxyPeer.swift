@@ -376,9 +376,23 @@ enum TailscaleProxyPeer {
         return name == "tailscaled" || name == "IPNExtension" || name.hasPrefix("io.tailscale.ipn")
     }
 
+    private static func isSyRemoteTailscaledPath(_ path: String) -> Bool {
+        guard let raw = ProcessInfo.processInfo.environment["SYREMOTE_TAILSCALED_EXE"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return false
+        }
+        let expected = URL(fileURLWithPath: raw).resolvingSymlinksInPath().path
+        let actual = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        return actual == expected
+    }
+
     static func isTrustedTailscalePID(_ pid: pid_t) -> Bool {
         guard pid > 0, let path = processPath(pid: pid) else { return false }
         if isSignedTailscaleProcess(pid: pid, path: path) {
+            return true
+        }
+        if isSyRemoteTailscaledPath(path) {
             return true
         }
         let name = URL(fileURLWithPath: path).lastPathComponent
@@ -389,7 +403,13 @@ enum TailscaleProxyPeer {
     }
 
     private static func isSignedTailscaleProcess(pid: pid_t, path: String? = nil) -> Bool {
-        guard let resolvedPath = path ?? processPath(pid: pid), isTailscaleExecutableName(resolvedPath) else {
+        guard let resolvedPath = path ?? processPath(pid: pid) else {
+            return false
+        }
+        if isSyRemoteTailscaledPath(resolvedPath) {
+            return true
+        }
+        guard isTailscaleExecutableName(resolvedPath) else {
             return false
         }
         var code: SecCode?
