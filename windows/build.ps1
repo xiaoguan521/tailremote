@@ -18,10 +18,16 @@ $build="$Cache/build-$Architecture"
 $platform='x64'
 $buildUnitTests=if($Tests -or $UnitTests){'ON'}else{'OFF'}
 $buildHttpTests=if($HttpTests){'ON'}else{'OFF'}
+# Keep CTest on the same Python that installs the release dependencies.
+$cmakePythonArgs=@()
+if($buildUnitTests -eq 'ON'){
+    $python=Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if($python){$cmakePythonArgs=@("-DPython3_EXECUTABLE=$($python.Source)")}
+}
 & cmake -S "$root/windows" -B $build -A $platform `
     "-DTAILREMOTE_BUILD_TESTS=$buildUnitTests" `
     "-DTAILREMOTE_HTTP_TESTS=$buildHttpTests" `
-    "-DTAILREMOTE_VERSION=$Version" | Out-Host
+    "-DTAILREMOTE_VERSION=$Version" @cmakePythonArgs | Out-Host
 if($LASTEXITCODE -ne 0){throw 'CMake configure failed'}
 & cmake --build $build --config Release --parallel | Out-Host
 if($LASTEXITCODE -ne 0){throw 'Windows build failed'}
