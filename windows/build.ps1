@@ -21,7 +21,7 @@ $buildHttpTests=if($HttpTests){'ON'}else{'OFF'}
 # Keep CTest on the same Python that installs the release dependencies.
 $cmakePythonArgs=@()
 if($buildUnitTests -eq 'ON'){
-    $python=Get-Command python -CommandType Application -ErrorAction SilentlyContinue
+    $python=Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if($python){$cmakePythonArgs=@("-DPython3_EXECUTABLE=$($python.Source)")}
 }
 & cmake -S "$root/windows" -B $build -A $platform `
