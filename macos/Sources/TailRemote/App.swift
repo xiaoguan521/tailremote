@@ -87,7 +87,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let serverPort: UInt16 = TSAccess.localPort
         let localKeyURL: URL? = LocalKeyStore.defaultURL
         #endif
-        let headlessLaunch = CommandLine.arguments.contains("--headless")
+        let hideStatusItem = ProcessInfo.processInfo.environment["SYREMOTE_HIDE_TRAY"] == "1"
+        let headlessLaunch = hideStatusItem || CommandLine.arguments.contains("--headless")
         let loginLaunch = headlessLaunch || NSAppleEventManager.shared().currentAppleEvent?
             .paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == AEKeyword(keyAELaunchedAsLogInItem)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -96,6 +97,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu()
         menu.delegate = self
         statusItem.menu = menu
+        if hideStatusItem {
+            statusItem.isVisible = false
+        }
 
         let resources = Bundle.main.resourceURL!.appendingPathComponent("Web")
         let transfer = host.transfer
@@ -150,8 +154,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
             if uiTestMode { return }
             #endif
-            LoginItemService.configureIfNeeded { [weak self] in
-                self?.mainWindow?.model.refreshLocal()
+            if !hideStatusItem {
+                LoginItemService.configureIfNeeded { [weak self] in
+                    self?.mainWindow?.model.refreshLocal()
+                }
             }
         }
         #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
