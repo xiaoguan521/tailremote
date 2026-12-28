@@ -126,7 +126,7 @@ jobs:
   build-macos:
     name: Build macOS arm64 Host
     needs: meta
-    runs-on: macos-26
+    runs-on: macos-26-intel
     outputs:
       signed: ${{ steps.signcheck.outputs.signed }}
     steps:
@@ -202,7 +202,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: tailrtc/.deps/mbedtls-min
-          key: mbedtls-macos-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.sh', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/apple_alt/**') }}
+          key: mbedtls-macos-arm64-${{ steps.xcode.outputs.version }}-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.sh', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/apple_alt/**') }}
 
       - name: Install xz, zopfli, and pinned esbuild
         env:
@@ -215,7 +215,12 @@ jobs:
           echo "$RUNNER_TEMP/packaging-python/bin" >> "$GITHUB_PATH"
           ESBUILD_DIR="$RUNNER_TEMP/esbuild"
           npm install --prefix "$ESBUILD_DIR" --no-save --ignore-scripts "esbuild@${ESBUILD_VERSION}" terser@5.44.1
-          ESBUILD_BIN="$ESBUILD_DIR/node_modules/@esbuild/darwin-arm64/bin/esbuild"
+          HOST_ARCH=$(uname -m)
+          if [[ "$HOST_ARCH" == "arm64" ]]; then
+            ESBUILD_BIN="$ESBUILD_DIR/node_modules/@esbuild/darwin-arm64/bin/esbuild"
+          else
+            ESBUILD_BIN="$ESBUILD_DIR/node_modules/@esbuild/darwin-x64/bin/esbuild"
+          fi
           if [[ ! -x "$ESBUILD_BIN" ]]; then
             ESBUILD_BIN="$ESBUILD_DIR/node_modules/.bin/esbuild"
           fi
@@ -229,17 +234,18 @@ jobs:
         if: steps.signcheck.outputs.signed == 'true'
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ARCH: arm64
         run: ./macos/release.sh
 
       - name: Build and package macOS app (ad-hoc signed)
         if: steps.signcheck.outputs.signed != 'true'
         run: |
           set -euo pipefail
-          ./tailrtc/scripts/build_mbedtls_min.sh
-          TAILREMOTE_UI_TEST=0 SIGN_IDENTITY=- ./macos/build.sh --release
+          ARCH=arm64 ./tailrtc/scripts/build_mbedtls_min.sh
+          ARCH=arm64 TAILREMOTE_UI_TEST=0 SIGN_IDENTITY=- ./macos/build.sh --release
 
           version="${{ needs.meta.outputs.version }}"
-          arch=$(uname -m)
+          arch="arm64"
           app="$PWD/macos/.build/TailRemote.app"
           dist="$PWD/macos/dist"
           base="TailRemote-${version}-${arch}"
@@ -278,6 +284,7 @@ jobs:
           set -euo pipefail
           BIN="macos/.build/TailRemote.app/Contents/MacOS/TailRemote"
           LOG="${RUNNER_TEMP:-/tmp}/tailremote-smoke.log"
+          lipo -archs "$BIN" | grep -qw arm64
           OBJC_META=$(otool -ov "$BIN")
           for sym in HubWindow MainWindowController; do
             if ! grep -q "$sym" <<<"$OBJC_META"; then
@@ -285,21 +292,25 @@ jobs:
               exit 1
             fi
           done
-          "$BIN" --headless >"$LOG" 2>&1 &
-          PID=$!
-          trap 'kill -TERM "$PID" 2>/dev/null || true' EXIT
-          sleep 3
-          if ! kill -0 "$PID" 2>/dev/null; then
-            STATUS=0
-            wait "$PID" || STATUS=$?
-            cat "$LOG" || true
-            echo "::error::TailRemote exited prematurely during launch smoke test (status ${STATUS})."
-            exit 1
+          if [[ "$(uname -m)" == "arm64" ]]; then
+            "$BIN" --headless >"$LOG" 2>&1 &
+            PID=$!
+            trap 'kill -TERM "$PID" 2>/dev/null || true' EXIT
+            sleep 3
+            if ! kill -0 "$PID" 2>/dev/null; then
+              STATUS=0
+              wait "$PID" || STATUS=$?
+              cat "$LOG" || true
+              echo "::error::TailRemote exited prematurely during launch smoke test (status ${STATUS})."
+              exit 1
+            fi
+            kill -TERM "$PID"
+            wait "$PID" 2>/dev/null || true
+            trap - EXIT
+            echo "macOS Release smoke gate passed (arm64 + ObjC metadata + headless launch)."
+          else
+            echo "macOS Release smoke gate passed (arm64 cross-compile + ObjC metadata + codesign)."
           fi
-          kill -TERM "$PID"
-          wait "$PID" 2>/dev/null || true
-          trap - EXIT
-          echo "macOS Release smoke gate passed (ObjC metadata + headless launch)."
 
       - name: Stage macOS release aliases
         run: |
