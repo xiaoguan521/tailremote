@@ -416,6 +416,7 @@ export function installToolbarDrag({
     window.removeEventListener('pointermove', onWindowPointerMove, true);
     window.removeEventListener('pointerup', onWindowPointerUp, true);
     window.removeEventListener('pointercancel', onWindowPointerCancel, true);
+    window.removeEventListener('blur', onWindowPointerCancel);
     if (state.capturedEl) {
       state.capturedEl.removeEventListener('lostpointercapture', onLostPointerCapture);
       if (state.capturedEl.hasPointerCapture?.(state.pointerId)) {
@@ -487,6 +488,10 @@ export function installToolbarDrag({
 
   function onWindowPointerMove(e) {
     if (!activeDrag || e.pointerId !== activeDrag.pointerId) return;
+    if (e.pointerType === 'mouse' && !(e.buttons & 1)) {
+      finishDrag(e, true);
+      return;
+    }
     const dx = e.clientX - activeDrag.startClientX;
     const dy = e.clientY - activeDrag.startClientY;
 
@@ -569,6 +574,8 @@ export function installToolbarDrag({
   function beginDrag(kind, e, { isHandle = false } = {}) {
     if (activeDrag) return;
     if (e.button !== 0) return;
+    // A new press is a separate interaction, even just after a cancelled touch.
+    suppressToolbarClick = suppressRevealClick = false;
     if (kind === 'toolbar' && toolbar.classList.contains('collapsed')) return;
 
     const vp = viewportMetrics();
@@ -622,6 +629,7 @@ export function installToolbarDrag({
     window.addEventListener('pointermove', onWindowPointerMove, true);
     window.addEventListener('pointerup', onWindowPointerUp, true);
     window.addEventListener('pointercancel', onWindowPointerCancel, true);
+    window.addEventListener('blur', onWindowPointerCancel);
   }
 
   toolbar.addEventListener('pointerdown', (e) => {
